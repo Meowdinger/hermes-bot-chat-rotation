@@ -30,7 +30,7 @@ cp -r hermes-bot-chat-rotation ~/.hermes/profiles/<bot>/skills/autonomous-ai-age
 ## 前提
 
 - 同一台机器上跑着 Hermes 后端：桌面应用，或任何 `hermes serve` 进程（脚本只连 `127.0.0.1`）。
-- Python 带 `websockets`。用普通 `python` 跑也可以——缺 `websockets` 时脚本会自己 re-exec 到 Hermes venv 的 Python。
+- Python 带 `websockets`（Windows 上直接用 Hermes venv 的 python：`venv/Scripts/python.exe`；系统 python 缺 `websockets` 时的 re-exec 在 Windows 不生效，会退出码 0、零输出）。
 - 探测失灵时可覆盖：`HERMES_PYTHON`、`HERMES_DESKTOP_URL`、`HERMES_SESSION_TOKEN`。
 
 ## 用法
@@ -41,10 +41,12 @@ python scripts/rotate_bot_chats.py                   # 轮换本 profile——�
 python scripts/rotate_bot_chats.py research steward  # 只动这几个 profile
 python scripts/rotate_bot_chats.py --all             # 本机全部（显式全量）
 python scripts/rotate_bot_chats.py --no-prompt       # 附加：只归档 + 建新，不投开场句
+# 后端是共享 Gateway（hermes gateway run）时：
+python scripts/rotate_shared_gateway.py <profile> [--dry-run]
 ```
 
 跑完脚本自己打印核验：RPC 侧（按标题查 `session.list`、`profiles.list` 的 canonical 会话）+
-找得到 `state.db` 时再直读两行（旧行 `archived=1, title NULL`；新行 `title='Bot Chat', hidden=1, source='desktop'`）。
+找得到 `state.db` 时再直读两行（旧行 `archived=1`；新行 `title='Bot Chat', hidden=1`）。
 
 开场指令模板在脚本顶部的 `OPENING`——要改语言或承接记录的格式，改那里，不用改技能正文。
 

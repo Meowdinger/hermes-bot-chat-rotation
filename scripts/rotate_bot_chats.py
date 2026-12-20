@@ -30,11 +30,15 @@ OPENING = """【新主对话开场 · 承接已归档的主对话】
 
 你上一条主对话（本 profile 原来的 “Bot Chat”，会话 id {old}，共 {n} 条消息，起于 {date}）已按用户指示归档；本条会话就是接替它的新主对话。
 
-先读完旧对话，再开始：
-1. session_search(session_id="{old}") —— 默认返回开头 20 条 + 结尾 10 条；
-2. 中段用同一个 session_id 配 around_message_id 分几次滚动读完（也可直接读本 profile 的 state.db）。
+先做有界承接（C 有界读·PM 2026-10-23 令，禁止全文滚动）：
+1. session_search(session_id="{old}") —— 只取这一次默认返回（开头 20 条 + 结尾 10 条）；
+2. 【禁止】再用 around_message_id 滚动读中段、禁止直接读 state.db 全文——旧会话的完整细节按需单点查询，不整包装载。
+3. 若本 profile 的 handover/rotation-summary.md 存在（上一代承接摘要，路径固定为此），优先只读它，跳过第 1 步；首次缺失属正常，直接走第 1 步。
+4. 字节闸（先量后读）：旧会话共 {n} 条、约 {chars} 字符（脚本实测已写入本句）。无论第 1 步返回多少，**每条只取前 1.5K 字符**加工；禁止「只读结尾 10 条」当替代（短而密的会话尾 10 条也可能超 120K）。单次承接装载硬上限 120K。
 
-读完用一份承接记录开新对话（40 行以内）：① 这条线在做什么；② 已完成并落盘的产出（给路径）；③ 未完成或卡住的点；④ 需要用户拍板的事项（每条带建议）。只写读到的、盘上能核的，不要猜数。"""
+读完默认返回后，写两份东西：
+A) 承接摘要（≤40 行）落盘到本 profile 的 handover/rotation-summary.md（覆盖旧摘要）：① 这条线在做什么；② 已完成并落盘的产出（给路径）；③ 未完成或卡住的点；④ 需要用户拍板的事项（每条带建议）。只写读到的、盘上能核的，不要猜数。
+B) 用摘要内容开新对话工作，不再复述旧会话全文。"""
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -184,10 +188,24 @@ def find_db(bot):
 # ── 主流程 ──────────────────────────────────────────────────────────────────
 def main():
     argv = sys.argv[1:]
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__ or "")
+        print("用法：python rotate_bot_chats.py <bot1> [<bot2> ...] [--dry-run] [--no-prompt]")
+        print("      python rotate_bot_chats.py --all [--dry-run]")
+        print()
+        print("安全护栏（2026-11-12 加）：未知 --flag 直接拒绝；不带 bot 名且不带 --all 也拒绝")
+        print("（旧版会把 --help 当成无参数，默认轮换当前 profile —— 曾误归档 AO 自己的主对话）。")
+        raise SystemExit(0)
     dry = "--dry-run" in argv
     no_prompt = "--no-prompt" in argv
     all_flag = "--all" in argv
+    known = {"--dry-run", "--no-prompt", "--all"}
+    unknown = [a for a in argv if a.startswith("--") and a not in known]
+    if unknown:
+        raise SystemExit(f"拒绝执行：未知参数 {unknown}。已知参数仅 {sorted(known)}；--help 查看用法。")
     want = [a for a in argv if not a.startswith("--")]
+    if not want and not all_flag:
+        raise SystemExit("拒绝执行：没有指定 bot 名，也没有 --all。旧版默认轮换当前 profile（危险），已改为必须显式指定。")
 
     from websockets.sync.client import connect
 
@@ -229,6 +247,20 @@ def main():
         old = canonical(bot)
         entry["old"] = (old or {}).get("id")
         entry["msgs"] = (old or {}).get("message_count") or 0
+        entry["chars"] = 0
+        if entry["old"]:
+            try:
+                _db = find_db(bot)
+                if _db:
+                    _c = sqlite3.connect(_db)
+                    try:
+                        entry["chars"] = _c.execute(
+                            "SELECT COALESCE(SUM(LENGTH(content)),0) FROM messages WHERE session_id=?",
+                            (entry["old"],)).fetchone()[0] or 0
+                    finally:
+                        _c.close()
+            except Exception:
+                pass
 
         if not dry:
             if old:
@@ -249,7 +281,7 @@ def main():
             if old and not no_prompt:
                 date = time.strftime("%Y-%m-%d", time.localtime(old.get("started_at") or time.time()))
                 sent = call("prompt.submit", {"session_id": runtime,
-                                              "text": OPENING.format(old=old["id"], n=entry["msgs"], date=date)})
+                                              "text": OPENING.format(old=old["id"], n=entry["msgs"], date=date, chars=entry.get("chars", 0))})
                 entry["submit"] = sent.get("result") or sent.get("error")
         rows.append(entry)
         print(json.dumps(entry, ensure_ascii=False))
